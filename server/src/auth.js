@@ -16,6 +16,10 @@ const MIN_PW = 10;
 const MAX_PW = 128;
 const ROLES = ['admin', 'user'];
 
+const { PATTERNS } = require('./validate');
+const ALLOWED_DOMAIN = String(process.env.ALLOWED_EMAIL_DOMAIN || 'infosprint.com').trim().toLowerCase().replace(/^@/, '');
+const isAllowedEmail = (e) => String(e).toLowerCase().endsWith(`@${ALLOWED_DOMAIN}`) && String(e).split('@').length === 2;
+
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 
 /* ---------- storage ---------- */
@@ -57,19 +61,23 @@ function validatePassword(pw, email) {
   if (typeof pw !== 'string' || pw.length < MIN_PW) throw fail(`Password must be at least ${MIN_PW} characters`);
   if (pw.length > MAX_PW) throw fail(`Password must be at most ${MAX_PW} characters`);
   if (!pw.trim()) throw fail('Password cannot be blank');
+  if (/[\u0000-\u001F\u007F]/.test(pw)) throw fail('Password contains invalid characters');
   if (email && pw.toLowerCase() === String(email).toLowerCase()) throw fail('Password cannot be the same as the email address');
 }
 
 /* ---------- validation ---------- */
 function cleanName(v) {
-  const name = String(v ?? '').replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  const name = String(v ?? '').normalize('NFC').trim();
   if (!name) throw fail('Name is required');
   if (name.length > 100) throw fail('Name is too long (max 100 characters)');
+  if (!PATTERNS.personName.re.test(name)) throw fail(`Name ${PATTERNS.personName.hint}`);
   return name;
 }
 function cleanEmail(v) {
-  const email = String(v ?? '').trim().toLowerCase();
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw fail('Enter a valid email address');
+  if (typeof v !== 'string') throw fail('Enter a valid email address');
+  const email = v.trim().toLowerCase();
+  if (email.length > 254 || !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) throw fail('Enter a valid email address');
+  if (!isAllowedEmail(email)) throw fail(`Only @${ALLOWED_DOMAIN} email addresses are allowed`, 403);
   return email;
 }
 function cleanRole(v) {
@@ -205,7 +213,7 @@ async function login(email, password, ip, { touch = true } = {}) {
   const users = readAll();
   const u = users.find((x) => x.email === e);
   const ok = await verifyPassword(String(password ?? ''), u ? u.passwordHash : await getDummy());
-  if (!u || !ok || u.disabled) {
+  if (!u || !ok || u.disabled || !isAllowedEmail(u.email)) {
     recordFailure(accountKey, LIMITS.account);
     recordFailure(ipKey, LIMITS.ip);
     console.warn(`[auth] failed sign-in for "${e.slice(0, 80)}" from ${ip}`);
@@ -221,8 +229,8 @@ function touchLogin(id) {
   const u = users.find((x) => x.id === id);
   if (u) { u.lastLogin = new Date().toISOString(); writeAll(users); }
 }
-const findActiveByEmail = (email) => { const u = readAll().find((x) => x.email === String(email).trim().toLowerCase()); return u && !u.disabled ? publicUser(u) : null; };
-const getUser = (id) => { const u = readAll().find((x) => x.id === id); return u && !u.disabled ? publicUser(u) : null; };
+const findActiveByEmail = (email) => { const u = readAll().find((x) => x.email === String(email).trim().toLowerCase()); return u && !u.disabled && isAllowedEmail(u.email) ? publicUser(u) : null; };
+const getUser = (id) => { const u = readAll().find((x) => x.id === id); return u && !u.disabled && isAllowedEmail(u.email) ? publicUser(u) : null; };
 
 /* ---------- sessions (in memory: a server restart signs everyone out) ---------- */
 const sessions = new Map(); // sha256(token) -> { userId, created, last }
@@ -265,7 +273,7 @@ function attach(req, res, next) {
   const s = token && getSession(token);
   if (s) {
     const u = readAll().find((x) => x.id === s.userId);
-    if (u && !u.disabled) { req.user = publicUser(u); req.sessionToken = token; }
+    if (u && !u.disabled && isAllowedEmail(u.email)) { req.user = publicUser(u); req.sessionToken = token; } // other domains never get a user, even with an old session
   }
   next();
 }
@@ -289,6 +297,6 @@ const clearSessionCookie = (req, res) => res.clearCookie(COOKIE, cookieOptions(r
 
 module.exports = {
   MIN_PW, generatePassword, list, count, createUser, updateUser, resetPassword, changeOwnPassword, removeUser, upsertAdmin,
-  login, touchLogin, getUser, findActiveByEmail, createSession, getSession, destroySession, revokeUser, hashPassword, verifyPassword, validatePassword,
+  ALLOWED_DOMAIN, isAllowedEmail, login, touchLogin, getUser, findActiveByEmail, createSession, getSession, destroySession, revokeUser, hashPassword, verifyPassword, validatePassword,
   attach, requireAuth, requireAdmin, sameOrigin, setSessionCookie, clearSessionCookie, cookieValue, COOKIE,
 };

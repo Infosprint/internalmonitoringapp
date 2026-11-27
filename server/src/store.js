@@ -8,6 +8,8 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const DATA_DIR = process.env.CLIENTS_DATA_DIR || path.join(ROOT, 'data');
 const FILE = path.join(DATA_DIR, 'clients.json');
 
+const { text } = require('./validate');
+
 const PARTNER_TYPES = ['general', 'amc', 'billing'];
 
 function ensure() {
@@ -29,23 +31,18 @@ function writeAll(clients) {
 }
 
 function normalize(input, existing) {
-  const clientName = String(input.clientName || '').trim();
-  const accountId = String(input.accountId || '').trim();
-  let role = String(input.roleArn || '').trim();
-  const externalId = String(input.externalId || '').trim();
-
-  if (!clientName) throw new Error('Client name is required');
-  // AWS STS only accepts these characters in an External ID (2-1224 chars)
-  if (externalId && !/^[\w+=,.@:\/-]{2,1224}$/.test(externalId)) {
-    throw new Error('External ID may only contain letters, digits and + = , . @ : / - (2-1224 chars). Leave it blank if the stack was created without one.');
-  }
-  if (!/^\d{12}$/.test(accountId)) throw new Error('AWS account ID must be exactly 12 digits');
-  if (!role) throw new Error('IAM role is required');
+  const i = input && typeof input === 'object' ? input : {};
+  const clientName = text(i.clientName, 'Client name', { max: 100, pattern: 'clientName' });
+  const accountId = text(i.accountId, 'AWS account ID', { min: 12, max: 12, pattern: 'accountId' });
+  let role = text(i.roleArn, 'IAM role', { max: 600 });
+  // AWS STS only accepts these characters in an External ID (2-1224 chars); blank means none
+  const externalId = i.externalId === undefined || i.externalId === null || i.externalId === '' ? '' : text(i.externalId, 'External ID', { min: 2, max: 1224, pattern: 'externalId' });
 
   if (!role.startsWith('arn:')) {
-    if (!/^[\w+=,.@\-\/]+$/.test(role)) throw new Error('IAM role name contains invalid characters');
+    text(role, 'IAM role name', { max: 512, pattern: 'roleName' });
     role = `arn:aws:iam::${accountId}:role/${role.replace(/^\//, '')}`;
   }
+  text(role, 'IAM role', { max: 700, pattern: 'roleArn' });
   const m = role.match(/^arn:aws[a-z-]*:iam::(\d{12}):role\/.+$/);
   if (!m) throw new Error('IAM role must be a role name or a full role ARN');
   if (m[1] !== accountId) throw new Error(`Role ARN belongs to account ${m[1]}, but account ID is ${accountId}`);
@@ -64,7 +61,11 @@ function normalize(input, existing) {
   };
 }
 
+// What leaves the server: the External ID is a shared secret, so only admins ever receive it.
+const view = (c, isAdmin) => { if (!c) return c; const { externalId, ...rest } = c; return isAdmin ? { ...rest, externalId } : { ...rest, hasExternalId: Boolean(externalId) }; };
+
 const store = {
+  view,
   list: () => readAll(),
   get: (id) => readAll().find((c) => c.id === id) || null,
   create(input) {
@@ -96,7 +97,7 @@ const store = {
     writeAll(next);
   },
   setPartnerType(id, partnerType) {
-    if (!PARTNER_TYPES.includes(partnerType)) throw new Error('Partner type must be general, amc or billing');
+    if (typeof partnerType !== 'string' || !PARTNER_TYPES.includes(partnerType)) throw new Error('Partner type must be general, amc or billing');
     const clients = readAll();
     const c = clients.find((x) => x.id === id);
     if (!c) throw Object.assign(new Error('Client not found'), { status: 404 });

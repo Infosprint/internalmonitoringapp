@@ -41,7 +41,7 @@ const fmt = (d) => new Date(d).toLocaleString();
 /* ---------- page 1: clients ---------- */
 const PARTNER_TABS = [['general', 'General'], ['amc', 'AMC partner'], ['billing', 'Billing partner']];
 
-function Dashboard({ clients, job, busy, scan, remove, refresh, setError }) {
+function Dashboard({ clients, job, busy, scan, remove, refresh, setError, isAdmin }) {
   const [tab, setTab] = useState(() => window.sessionStorage?.getItem('partnerTab') || 'general');
   const pick = (t) => { setTab(t); try { window.sessionStorage.setItem('partnerTab', t); } catch { /* ignore */ } };
   const itemFor = (id) => job?.items.find((i) => i.clientId === id);
@@ -59,7 +59,7 @@ function Dashboard({ clients, job, busy, scan, remove, refresh, setError }) {
           <p className="muted">Click a client to see its reports. Data is stored in <code>data/clients.json</code>.</p>
         </div>
         <div className="row-actions">
-          <button onClick={() => go('/clients/new')}>+ Add client</button>
+          {isAdmin && <button onClick={() => go('/clients/new')}>+ Add client</button>}
           <button className="primary" disabled={busy || !clients.length} onClick={() => scan(null)}>
             {busy ? 'Scanning…' : `Scan all (${clients.length})`}
           </button>
@@ -104,8 +104,8 @@ function Dashboard({ clients, job, busy, scan, remove, refresh, setError }) {
                       <button className="primary" disabled={busy} onClick={() => scan(c.id)}>Scan</button>
                       <button onClick={() => go(`/client/${c.id}`)}>Reports</button>
                       {typeOf(c) === 'amc' && <button onClick={() => go(`/client/${c.id}/logs`)}>Logs</button>}
-                      <button onClick={() => go(`/clients/${c.id}/edit`)}>Edit</button>
-                      <button className="danger" onClick={() => remove(c)}>Delete</button>
+                      {isAdmin && <button onClick={() => go(`/clients/${c.id}/edit`)}>Edit</button>}
+                      {isAdmin && <button className="danger" onClick={() => remove(c)}>Delete</button>}
                     </td>
                   </tr>
                 );
@@ -119,7 +119,7 @@ function Dashboard({ clients, job, busy, scan, remove, refresh, setError }) {
 }
 
 /* ---------- page 2: one client and its reports ---------- */
-function ClientPage({ id, clients, reports, job, busy, scan }) {
+function ClientPage({ id, clients, reports, job, busy, scan, isAdmin }) {
   const c = clients.find((x) => x.id === id);
   if (!c) return (<><div className="topbar"><BackButton /><h1>Client not found</h1></div><p className="muted">This client no longer exists.</p></>);
   const mine = reports.filter((r) => r.accountId === c.accountId);
@@ -137,7 +137,7 @@ function ClientPage({ id, clients, reports, job, busy, scan }) {
         </div>
         <div className="row-actions">
           {c.partnerType === 'amc' && <button onClick={() => go(`/client/${c.id}/logs`)}>Logs</button>}
-          <button onClick={() => go(`/clients/${c.id}/edit`)}>Edit client</button>
+          {isAdmin && <button onClick={() => go(`/clients/${c.id}/edit`)}>Edit client</button>}
           <button className="primary" disabled={busy} onClick={() => scan(c.id)}>{running ? 'Scanning…' : 'Run scan'}</button>
         </div>
       </div>
@@ -228,10 +228,10 @@ function ClientFormPage({ id, clients, refresh }) {
       {error && <div className="error" onClick={() => setError('')}>{error}</div>}
       <section className="card">
         <form onSubmit={submit} className="grid" autoComplete="off">
-          <label>Client name<input name="client-name" autoComplete="off" value={form.clientName} onChange={set('clientName')} placeholder="Acme Corp" required /></label>
+          <label>Client name<input name="client-name" autoComplete="off" value={form.clientName} onChange={set('clientName')} placeholder="Acme Corp" maxLength={100} required /></label>
           <label>AWS account ID<input name="account-id" autoComplete="off" value={form.accountId} onChange={set('accountId')} placeholder="123456789012" pattern="\d{12}" title="12 digits" required /></label>
           <label>IAM role (name or ARN)<input name="iam-role" autoComplete="off" value={form.roleArn} onChange={set('roleArn')} placeholder="InfosprintReadOnly or arn:aws:iam::123456789012:role/…" required /></label>
-          <label>External ID (optional)<input name="external-id" autoComplete="off" data-lpignore="true" value={form.externalId} onChange={set('externalId')} placeholder="only if the role trust policy requires one" /></label>
+          <label>External ID (optional)<input name="external-id" autoComplete="off" data-lpignore="true" value={form.externalId} onChange={set('externalId')} placeholder="only if the role trust policy requires one" maxLength={1224} /></label>
           <div className="actions">
             <button className="primary" type="submit">{existing ? 'Save changes' : 'Add client'}</button>
             <button type="button" onClick={cancel}>Cancel</button>
@@ -287,7 +287,7 @@ function OtpStep({ info, onVerify, onResend, onBack, verifyLabel, error, setErro
   }
   return (
     <form onSubmit={submit} className="stack">
-      <p className="muted" style={{ margin: 0 }}>We sent a 6-digit code to <b>{info.email}</b> from security@infosprint.io. It expires in 5 minutes.</p>
+      <p className="muted" style={{ margin: 0 }}>We sent a 6-digit code to <b>{info.email}</b> from Infosprint Security. It expires in 5 minutes.</p>
       {error && <div className="error" onClick={() => setError('')}>{error}</div>}
       <input className="otp-input" inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={6} placeholder="••••••" value={code}
         onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} aria-label="6-digit code" />
@@ -619,12 +619,13 @@ function Console({ user, onSignOut }) {
   let page;
   if (parts[0] === 'users' && user.role === 'admin') page = <UsersPage me={user} />;
   else if (parts[0] === 'account') page = <AccountPage />;
+  else if (parts[0] === 'clients' && user.role !== 'admin') page = <p className="muted">Only administrators can add or change clients.</p>;
   else if (parts[0] === 'clients' && parts[1] === 'new') page = <ClientFormPage key="new" id="new" clients={clients} refresh={refresh} />;
   else if (parts[0] === 'clients' && parts[1] && parts[2] === 'edit') page = <ClientFormPage key={parts[1]} id={parts[1]} clients={clients} refresh={refresh} />;
   else if (parts[0] === 'client' && parts[1] && parts[2] === 'report' && parts[3] && parts[4]) page = <ReportViewPage clientId={parts[1]} folder={parts[3]} file={parts[4]} reports={reports} clients={clients} />;
   else if (parts[0] === 'client' && parts[1] && parts[2] === 'logs') page = clients.find((x) => x.id === parts[1])?.partnerType === 'amc' ? <LogsPage key={parts[1]} client={clients.find((x) => x.id === parts[1])} BackButton={BackButton} /> : <p className="muted">Logs are available for AMC partners only.</p>;
-  else if (parts[0] === 'client' && parts[1]) page = <ClientPage id={parts[1]} clients={clients} reports={reports} job={job} busy={busy} scan={scan} />;
-  else page = <Dashboard clients={clients} job={job} busy={busy} scan={scan} remove={remove} refresh={refresh} setError={setError} />;
+  else if (parts[0] === 'client' && parts[1]) page = <ClientPage id={parts[1]} clients={clients} reports={reports} job={job} busy={busy} scan={scan} isAdmin={user.role === 'admin'} />;
+  else page = <Dashboard clients={clients} job={job} busy={busy} scan={scan} remove={remove} refresh={refresh} setError={setError} isAdmin={user.role === 'admin'} />;
 
   return (
     <div className="wrap">
@@ -649,7 +650,7 @@ function Console({ user, onSignOut }) {
               onResend={async () => { const r = await api.scanOtp(scanDlg.id || 'all', scanDlg.otp.challengeId); setScanDlg((d) => ({ ...d, otp: { ...d.otp, ...r } })); }}
               onBack={() => setScanDlg((d) => ({ ...d, otp: null, error: '' }))} />
           ) : (<>
-            <p className="muted small" style={{ margin: 0 }}>For security, a 6-digit code will be emailed to you from security@infosprint.io before the scan starts.</p>
+            <p className="muted small" style={{ margin: 0 }}>For security, a 6-digit code will be emailed to you from Infosprint Security before the scan starts.</p>
             {scanDlg.error && <div className="error">{scanDlg.error}</div>}
             <div className="row-actions"><button onClick={() => setScanDlg(null)}>Cancel</button><button className="primary" disabled={scanDlg.sending} onClick={sendScanCode}>{scanDlg.sending ? 'Sending code…' : 'Email me a code'}</button></div>
           </>)}

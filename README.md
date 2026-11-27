@@ -136,3 +136,12 @@ Sign-in and every scan need a 6-digit code e-mailed from `security@infosprint.io
 ### Forgot password
 
 "Forgot password?" on the sign-in page e-mails a 6-digit code (purpose `reset`). After the code is verified the user sets a new password, which ends all of that user's sessions; they then sign in normally (password + sign-in code). The answer is the same whether or not the e-mail has an account, and no mail is sent for unknown or disabled accounts. It is unavailable when `OTP_DISABLED=1`; an admin can still reset passwords or run `npm run create-admin`.
+
+## Security rules enforced by the server
+
+- **Only `@infosprint.com` accounts.** Users, admins and the create-admin command accept only this domain (`ALLOWED_EMAIL_DOMAIN` changes it). An existing account with another domain cannot sign in, get a code or keep a session.
+- **Roles.** Every `/api` route needs a signed-in user. Admins: manage users, add/edit/delete clients, see the External ID. Users: view, scan (with a code), fetch logs, download reports. A log export can be cancelled or downloaded only by whoever started it, or an admin.
+- **Allow-list validation on every input** (`server/src/validate.js`): client name (letters, digits, space and `. , & ( ) _ - /`, max 100), account ID (12 digits), IAM role (name or full ARN for the same account), External ID (AWS-allowed characters only), person names, e-mail, roles, partner types, scan/log options, URL ids and query values. Unknown fields, wrong types, arrays, operator objects and control characters are refused with 400; bodies must be JSON and under 50 KB; `__proto__` keys are dropped.
+- **No SQL, no injection surface.** Data is kept in JSON files, so SQL injection cannot happen; the same allow-lists also stop script and command injection. Report HTML escapes all customer-supplied text and is served with a CSP that blocks scripts.
+- **Exfiltration controls.** Log exports can only read resources the scan itself discovered; report/download paths are validated against traversal; the External ID is never sent to non-admins; error messages hide file paths and stack traces; the app is reachable only from the office IP and sends CSP, frame, referrer and content-type security headers.
+- **Rate limits** per IP on all `/api` calls, on writes, and on sign-in/forgot-password, plus the existing lock-outs.

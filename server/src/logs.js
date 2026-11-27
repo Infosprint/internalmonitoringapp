@@ -213,7 +213,7 @@ async function cloudTrailFromS3(trail, region, credentials, acct, win, sink, ctx
 }
 
 async function fetchCloudTrail(client, credentials, sel, win, sink, ctx) {
-  const regions = [...new Set((sel || []).map((k) => String(k).split('|')[0]))];
+  const regions = [...new Set((sel || []).map((k) => String(k).split('|')[0]))].filter((r) => /^[a-z]{2}(-[a-z]+)+-\d$/.test(r));
   if (!regions.length) throw new Error('Choose the region to fetch CloudTrail logs for');
   for (const region of regions) {
     const ct = new CloudTrailClient({ region, credentials, maxAttempts: 8 });
@@ -272,10 +272,26 @@ const EXT = { vpc: 'log', cloudtrail: 'jsonl', loadbalancer: 'log', cloudfront: 
 
 /* ---------- jobs ---------- */
 
+function cleanSelections(sel) {
+  if (sel === undefined || sel === null) return {};
+  if (typeof sel !== 'object' || Array.isArray(sel)) throw Object.assign(new Error('selections must be an object'), { status: 400 });
+  const out = {};
+  for (const [t, list] of Object.entries(sel)) {
+    if (!TYPES.includes(t)) throw Object.assign(new Error(`Unknown log type "${String(t).slice(0, 30)}"`), { status: 400 });
+    if (!Array.isArray(list) || list.length > 500) throw Object.assign(new Error('Each log type needs a list of at most 500 resources'), { status: 400 });
+    out[t] = list.map((k) => {
+      if (typeof k !== 'string' || !k || k.length > 300 || /[\u0000-\u001F\u007F]/.test(k)) throw Object.assign(new Error('Invalid resource selection'), { status: 400 });
+      return k;
+    });
+  }
+  return out;
+}
+
 function createJob({ client, user, request }) {
+  request = { ...request, selections: cleanSelections(request.selections) }; // only resources the scan itself discovered are used later
   const types = Object.keys(request.selections || {}).filter((t) => TYPES.includes(t) && (request.selections[t] || []).length);
   if (!types.length) throw Object.assign(new Error('Choose at least one log type and resource'), { status: 400 });
-  const ms = DURATIONS[request.duration];
+  const ms = typeof request.duration === 'string' && Object.hasOwn(DURATIONS, request.duration) ? DURATIONS[request.duration] : undefined;
   if (!ms) throw Object.assign(new Error('Duration must be 1h, 24h, 1w, 15d or 30d'), { status: 400 });
   if (jobs.size && [...jobs.values()].filter((j) => j.status === 'running' && j.clientId === client.id).length >= 1) throw Object.assign(new Error('A log fetch for this account is already running'), { status: 409 });
   const id = crypto.randomBytes(12).toString('hex');
