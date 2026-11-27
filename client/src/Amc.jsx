@@ -26,35 +26,47 @@ function LineChart({ series, startMs, stepMs = 3600000, title }) {
 
 const COLORS = ['#7c3aed', '#0891b2', '#db2777', '#65a30d'];
 
-// Last 6 months of CPU, RAM and disk usage, fetched when a server's details are opened (not part of the report)
+// CPU, RAM and disk usage for the last 7 days (or 1 month), fetched when a server's details are opened (not part of the report)
 function History({ clientId, i }) {
+  const [days, setDays] = useState(7);
   const [h, setH] = useState(null);
   const [err, setErr] = useState('');
   useEffect(() => {
     let live = true;
-    api.amcHistory(clientId, i.region, i.instanceId).then((d) => live && setH(d)).catch((e) => live && setErr(e.message));
+    setH(null); setErr('');
+    api.amcHistory(clientId, i.region, i.instanceId, days).then((d) => live && setH(d)).catch((e) => live && setErr(e.message));
     return () => { live = false; };
-  }, [clientId, i.region, i.instanceId]);
-  if (err) return <div className="error">{err}</div>;
-  if (!h) return <><div className="bar"><i /></div><p className="muted">Loading 6-month history…</p></>;
-  const start = new Date(h.start).getTime(); const step = h.stepSeconds * 1000;
+  }, [clientId, i.region, i.instanceId, days]);
+  const label = days === 7 ? 'last 7 days' : 'last 1 month';
+  const start = h ? new Date(h.start).getTime() : 0; const step = h ? h.stepSeconds * 1000 : 3600000;
   return (
-    <div className="charts">
-      <div><div className="muted">CPU utilisation, last 6 months</div>
-        <LineChart title="CPU" startMs={start} stepMs={step} series={[{ name: 'Average', color: '#4f46e5', values: h.cpu.avg }, { name: 'Peak', color: '#dc2626', values: h.cpu.max, dash: true }]} /></div>
-      <div><div className="muted">RAM utilisation, last 6 months</div>
-        {h.memory ? <LineChart title="RAM" startMs={start} stepMs={step} series={[{ name: 'Average', color: '#059669', values: h.memory.avg }, { name: 'Peak', color: '#d97706', values: h.memory.max, dash: true }]} />
-          : <div className="notice">{ramHint(i) || 'No RAM metrics in CloudWatch.'}</div>}</div>
-      <div><div className="muted">Storage utilisation, last 6 months</div>
-        {h.disks.length ? <LineChart title="Storage" startMs={start} stepMs={step} series={h.disks.map((d, k) => ({ name: d.name, color: COLORS[k % COLORS.length], values: d.values }))} />
-          : <div className="notice">Enable CloudWatch metric to collect storage inputs</div>}</div>
+    <div>
+      <div className="range-bar">
+        <span className="muted">Utilisation trend</span>
+        <div className="seg">{[[7, '7 days'], [30, '1 month']].map(([d, t]) => <button key={d} className={days === d ? 'on' : ''} onClick={() => setDays(d)}>{t}</button>)}</div>
+      </div>
+      {err && <div className="error">{err}</div>}
+      {!err && !h && <><div className="bar"><i /></div><p className="muted">Loading {label}…</p></>}
+      {h && (
+        <div className="charts">
+          <div><div className="chart-title">CPU utilisation, {label}</div>
+            <LineChart title="CPU" startMs={start} stepMs={step} series={[{ name: 'Average', color: '#4f46e5', values: h.cpu.avg }, { name: 'Peak', color: '#dc2626', values: h.cpu.max, dash: true }]} /></div>
+          <div><div className="chart-title">RAM utilisation, {label}</div>
+            {h.memory ? <LineChart title="RAM" startMs={start} stepMs={step} series={[{ name: 'Average', color: '#059669', values: h.memory.avg }, { name: 'Peak', color: '#d97706', values: h.memory.max, dash: true }]} />
+              : <div className="hint-box">{ramHint(i) || 'No RAM metrics in CloudWatch.'}</div>}</div>
+          <div><div className="chart-title">Storage utilisation, {label}</div>
+            {h.disks.length ? <LineChart title="Storage" startMs={start} stepMs={step} series={h.disks.map((d, k) => ({ name: d.name, color: COLORS[k % COLORS.length], values: d.values }))} />
+              : <div className="hint-box">{storageHint(i) || 'Enable the CloudWatch agent to collect storage metrics'}</div>}</div>
+        </div>
+      )}
     </div>
   );
 }
 
+const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 const ramHint = (i) => (i.memory ? null : i.state !== 'running' ? 'Server is stopped' : ['NOT_INSTALLED', 'OFFLINE'].includes(i.ssm.status) ? 'Install and enable the SSM agent on this EC2 machine to collect RAM input' : 'Enable the CloudWatch agent memory metric (mem_used_percent) to collect RAM input');
-const storageHint = (i) => (i.storage.usedGiB !== null && i.storage.freeGiB !== null ? null : i.state !== 'running' ? 'Server is stopped' : 'Enable CloudWatch metric to collect storage inputs');
-const Hint = ({ t }) => <span className="pill warn" style={{ whiteSpace: 'normal' }}>{t}</span>;
+const storageHint = (i) => (i.storage.usedGiB !== null && i.storage.freeGiB !== null ? null : i.state !== 'running' ? 'Server is stopped' : 'Enable the CloudWatch agent to collect storage metrics');
+const Hint = ({ t }) => <span className="hint-note"><i>!</i>{t}</span>;
 const Badge = ({ kind, children }) => <span className={`pill ${kind}`}>{children}</span>;
 const logBadge = (s) => ({
   ENABLED: <Badge kind="ok">Enabled</Badge>, DISABLED: <Badge kind="bad">Not enabled</Badge>, NOT_ENABLED: <Badge kind="bad">Not enabled</Badge>,
@@ -69,7 +81,14 @@ function ServerDetail({ i, clientId }) {
     <div className="amc-detail">
       <History clientId={clientId} i={i} />
       <h4>Storage</h4>
-      <p>{st.volumes.length} EBS volume(s), {st.provisionedGiB} GiB provisioned{st.usedGiB !== null ? `, about ${st.usedGiB} GiB used and ${st.freeGiB} GiB free` : ''}. {st.note && <span className="muted">{st.note}</span>}</p>
+      <div className="stor">
+        <div className="stat-mini"><span>Assigned</span><b>{st.provisionedGiB} GiB</b><em>{st.volumes.length} EBS volume(s)</em></div>
+        {st.usedGiB !== null && st.freeGiB !== null ? (<>
+          <div className="stat-mini"><span>Utilised</span><b>{st.usedGiB} GiB</b><em>{pct(st.usedGiB, st.usedGiB + st.freeGiB)}% of disk</em></div>
+          <div className="stat-mini"><span>Available</span><b>{st.freeGiB} GiB</b><em>{pct(st.freeGiB, st.usedGiB + st.freeGiB)}% free</em></div>
+          <div className="stor-bar"><i style={{ width: `${pct(st.usedGiB, st.usedGiB + st.freeGiB)}%` }} /></div>
+        </>) : <div className="hint-box grow">{storageHint(i)}</div>}
+      </div>
       <table><thead><tr><th>Volume</th><th>Device</th><th>Size</th><th>Type</th><th>Encrypted</th></tr></thead>
         <tbody>{st.volumes.map((v) => <tr key={v.volumeId}><td>{v.volumeId}</td><td>{v.device}</td><td>{v.sizeGiB} GiB</td><td>{v.type}</td><td>{v.encrypted ? 'Yes' : 'No'}</td></tr>)}</tbody></table>
       {st.filesystems.length > 0 && <p className="muted">Filesystems: {st.filesystems.map((f) => `${f.name} ${f.usedPercent}% used`).join(' · ')}</p>}

@@ -120,3 +120,15 @@ reports/              generated reports, one folder per client
 server/src            Express API, scanner, report generator
 client/src            React console
 ```
+
+
+## One-time codes (OTP) by e-mail
+
+Sign-in and every scan need a 6-digit code e-mailed from `security@infosprint.io` through Amazon SES. It goes to the signed-in user's own address, expires after 5 minutes, works once, and locks after 5 wrong tries. Admins and users are treated the same.
+
+- **Sign-in:** password first, then the code. No session exists until the code is entered.
+- **Scans:** "Scan" / "Scan all" e-mails a code; the scan starts only after it is entered. A code is valid for one account (or "all") only.
+- **Settings (systemd environment on the server):** `SES_REGION` (region of the SES identity, default ap-south-1), `OTP_FROM` (default `Infosprint Security <security@infosprint.io>`).
+- **EC2 role permission:** `ses:SendEmail` on the `infosprint.io` identity.
+- **SES sandbox:** until SES has production access it only delivers to verified addresses.
+- **Emergency switch:** `OTP_DISABLED=1` turns codes off (for example if SES is down). Remove it afterwards; the server logs a warning while it is set.

@@ -2,7 +2,7 @@
 // Wording shown in place of a missing value, shared by the report, the Word file and the console.
 const NO_RAM_SSM = 'Install and enable the SSM agent on this EC2 machine to collect RAM input';
 const NO_RAM_CW = 'Enable the CloudWatch agent memory metric (mem_used_percent) on this EC2 machine to collect RAM input';
-const NO_STORAGE = 'Enable CloudWatch metric to collect storage inputs';
+const NO_STORAGE = 'Enable the CloudWatch agent to collect storage metrics';
 const STOPPED = 'Server is stopped';
 
 function ramNote(i) {

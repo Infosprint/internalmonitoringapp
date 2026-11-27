@@ -5,7 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DATA_DIR = path.join(ROOT, 'data');
+const DATA_DIR = process.env.CLIENTS_DATA_DIR || path.join(ROOT, 'data');
 const FILE = path.join(DATA_DIR, 'clients.json');
 
 const PARTNER_TYPES = ['general', 'amc', 'billing'];

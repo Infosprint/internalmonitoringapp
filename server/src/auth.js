@@ -197,7 +197,7 @@ function recordFailure(key, max) {
   failures.set(key, f);
 }
 
-async function login(email, password, ip) {
+async function login(email, password, ip, { touch = true } = {}) {
   const e = String(email ?? '').trim().toLowerCase();
   const accountKey = `a|${e}|${ip}`;
   const ipKey = `i|${ip}`;
@@ -212,10 +212,16 @@ async function login(email, password, ip) {
     throw fail('Invalid email or password', 401); // same message for every failure so emails can't be probed
   }
   failures.delete(accountKey);
-  u.lastLogin = new Date().toISOString();
-  writeAll(users);
-  return publicUser(u);
+  if (touch) touchLogin(u.id);
+  return publicUser(readAll().find((x) => x.id === u.id));
 }
+
+function touchLogin(id) {
+  const users = readAll();
+  const u = users.find((x) => x.id === id);
+  if (u) { u.lastLogin = new Date().toISOString(); writeAll(users); }
+}
+const getUser = (id) => { const u = readAll().find((x) => x.id === id); return u && !u.disabled ? publicUser(u) : null; };
 
 /* ---------- sessions (in memory: a server restart signs everyone out) ---------- */
 const sessions = new Map(); // sha256(token) -> { userId, created, last }
@@ -282,6 +288,6 @@ const clearSessionCookie = (req, res) => res.clearCookie(COOKIE, cookieOptions(r
 
 module.exports = {
   MIN_PW, generatePassword, list, count, createUser, updateUser, resetPassword, changeOwnPassword, removeUser, upsertAdmin,
-  login, createSession, getSession, destroySession, revokeUser, hashPassword, verifyPassword, validatePassword,
+  login, touchLogin, getUser, createSession, getSession, destroySession, revokeUser, hashPassword, verifyPassword, validatePassword,
   attach, requireAuth, requireAdmin, sameOrigin, setSessionCookie, clearSessionCookie, cookieValue, COOKIE,
 };

@@ -44,7 +44,7 @@ const inst = { region: 'ap-south-1', instanceId: 'i-1', name: 'web', state: 'run
   logging: { vpcFlowLogs: 'NONE', loadBalancerLogs: 'DISABLED', cloudtrail: 'ENABLED' }, recommendations: [] };
 const okInst = { ...inst, instanceId: 'i-2', ssm: { status: 'ONLINE' }, memory: { average: 40, peak: 70 }, storage: { volumes: [{}], provisionedGiB: 100, usedGiB: 30, freeGiB: 70, filesystems: [] } };
 const ov = renderServerOverview({ amc: { period: { days: 7 }, instances: [inst, okInst] } });
-assert.ok(ov.includes('Install and enable the SSM agent') && ov.includes('Enable CloudWatch metric to collect storage inputs') && ov.includes('70 GiB') && ov.includes('Target.Timeout'));
+assert.ok(ov.includes('Install and enable the SSM agent') && ov.includes('Enable the CloudWatch agent to collect storage metrics') && ov.includes('70 GiB') && ov.includes('Target.Timeout'));
 assert.ok(!ov.includes('<svg'));
 
 const bucket = { name: 'data-bucket', region: 'ap-south-1', sizeBytes: 5e9, objects: 1200, classes: [{ storageClass: 'Standard', bytes: 5e9 }], versioning: 'DISABLED', replication: 'DISABLED', policy: { present: true, issues: open.map((i) => ({ ...i })) }, worstPolicy: 'HIGH' };

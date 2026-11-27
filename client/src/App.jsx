@@ -264,18 +264,60 @@ function PasswordField({ label, value, onChange, generate, autoComplete = 'new-p
   );
 }
 
+/* ---------- one-time code entry (sign-in and scans) ---------- */
+function OtpStep({ info, onVerify, onResend, onBack, verifyLabel, error, setError }) {
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [wait, setWait] = useState(info.resendInSeconds || 30);
+  useEffect(() => { setWait(info.resendInSeconds || 30); }, [info]);
+  useEffect(() => {
+    if (wait <= 0) return undefined;
+    const t = setTimeout(() => setWait((w) => w - 1), 1000);
+    return () => clearTimeout(t);
+  }, [wait]);
+  async function submit(e) {
+    e.preventDefault();
+    if (code.length !== 6) return;
+    setBusy(true); setError('');
+    try { await onVerify(code); } catch (err) { setError(err.message); setCode(''); setBusy(false); }
+  }
+  async function resend() {
+    setError('');
+    try { await onResend(); setCode(''); } catch (err) { setError(err.message); }
+  }
+  return (
+    <form onSubmit={submit} className="stack">
+      <p className="muted" style={{ margin: 0 }}>We sent a 6-digit code to <b>{info.email}</b> from security@infosprint.io. It expires in 5 minutes.</p>
+      {error && <div className="error" onClick={() => setError('')}>{error}</div>}
+      <input className="otp-input" inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={6} placeholder="••••••" value={code}
+        onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} aria-label="6-digit code" />
+      <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+        <button type="button" disabled={wait > 0} onClick={resend}>{wait > 0 ? `Resend code in ${wait}s` : 'Resend code'}</button>
+        <span style={{ display: 'flex', gap: 8 }}>
+          {onBack && <button type="button" onClick={onBack}>Back</button>}
+          <button className="primary" type="submit" disabled={busy || code.length !== 6}>{busy ? 'Checking…' : verifyLabel}</button>
+        </span>
+      </div>
+    </form>
+  );
+}
+
 /* ---------- sign in ---------- */
 function LoginPage({ onSignedIn, notice }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [otp, setOtp] = useState(null); // set after the password is accepted: the code was e-mailed
 
   async function submit(e) {
     e.preventDefault();
     setError('');
     setBusy(true);
-    try { onSignedIn(await api.login(email, password)); } catch (err) { setError(err.message); setBusy(false); }
+    try {
+      const r = await api.login(email, password);
+      if (r.otpRequired) { setOtp(r); setBusy(false); } else onSignedIn(r);
+    } catch (err) { setError(err.message); setBusy(false); }
   }
 
   return (
@@ -292,16 +334,22 @@ function LoginPage({ onSignedIn, notice }) {
       </div>
       <div className="login">
       <section className="card">
-        <h1>Welcome back</h1>
-        <p className="muted">Sign in with your work email and password.</p>
-        {notice && <div className="notice">{notice}</div>}
+        <h1>{otp ? 'Check your email' : 'Welcome back'}</h1>
+        {!otp && <p className="muted">Sign in with your work email and password.</p>}
+        {notice && !otp && <div className="notice">{notice}</div>}
+        {otp ? (
+          <OtpStep info={otp} error={error} setError={setError} verifyLabel="Verify and sign in"
+            onVerify={async (code) => onSignedIn(await api.loginVerify(otp.challengeId, code))}
+            onResend={async () => setOtp({ ...otp, ...(await api.loginResend(otp.challengeId)) })}
+            onBack={() => { setOtp(null); setPassword(''); setError(''); }} />
+        ) : (<>
         {error && <div className="error" onClick={() => setError('')}>{error}</div>}
         <form onSubmit={submit} className="stack">
           <label>Email<input type="email" name="email" autoComplete="username" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
           <label>Password<input type="password" name="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
           <button className="primary" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
         </form>
-        <p className="muted small">Forgot your password? Ask an administrator to reset it.</p>
+        <p className="muted small">Forgot your password? Ask an administrator to reset it.</p></>)}
       </section>
       </div>
     </div>
@@ -499,11 +547,19 @@ function Console({ user, onSignOut }) {
     const c = clients.find((x) => x.id === id);
     setScanDlg({ id, name: c?.clientName, mode: c?.partnerType === 'amc' ? 'amc' : 'billing' });
   }
-  async function runScan() {
+  // Step 1 e-mails a code; step 2 sends it with the scan request.
+  async function sendScanCode() {
+    setScanDlg((d) => ({ ...d, error: '', sending: true }));
+    try { const otp = await api.scanOtp(scanDlg.id || 'all'); setScanDlg((d) => ({ ...d, otp, sending: false })); } catch (err) { setScanDlg((d) => ({ ...d, error: err.message, sending: false })); }
+  }
+  async function runScan(code) {
     const d = scanDlg;
+    const otp = { otpChallenge: d.otp.challengeId, otpCode: code };
+    const started = await (d.id ? api.scan(d.id, { mode: d.mode, ...otp }) : api.scanAll(otp)); // a wrong code throws and keeps the dialog open
     setScanDlg(null);
     setError('');
-    try { setJob(await (d.id ? api.scan(d.id, { mode: d.mode }) : api.scanAll({}))); await refresh(); } catch (err) { setError(err.message); }
+    setJob(started);
+    await refresh();
   }
 
   const busy = job?.status === 'running';
@@ -536,7 +592,16 @@ function Console({ user, onSignOut }) {
             </div>
           ) : <p className="muted" style={{ margin: 0 }}>Each account is scanned according to its partner type (General accounts get the standard scan).</p>}
           {scanDlg.id && <p className="muted small" style={{ margin: 0 }}>The account is saved as {scanDlg.mode === 'amc' ? 'AMC' : 'Billing'} partner.</p>}
-          <div className="row-actions"><button onClick={() => setScanDlg(null)}>Cancel</button><button className="primary" onClick={runScan}>Start scan</button></div>
+          {scanDlg.otp ? (
+            <OtpStep info={scanDlg.otp} error={scanDlg.error} setError={(m) => setScanDlg((d) => ({ ...d, error: m }))} verifyLabel="Verify and start scan"
+              onVerify={runScan}
+              onResend={async () => { const r = await api.scanOtp(scanDlg.id || 'all', scanDlg.otp.challengeId); setScanDlg((d) => ({ ...d, otp: { ...d.otp, ...r } })); }}
+              onBack={() => setScanDlg((d) => ({ ...d, otp: null, error: '' }))} />
+          ) : (<>
+            <p className="muted small" style={{ margin: 0 }}>For security, a 6-digit code will be emailed to you from security@infosprint.io before the scan starts.</p>
+            {scanDlg.error && <div className="error">{scanDlg.error}</div>}
+            <div className="row-actions"><button onClick={() => setScanDlg(null)}>Cancel</button><button className="primary" disabled={scanDlg.sending} onClick={sendScanCode}>{scanDlg.sending ? 'Sending code…' : 'Email me a code'}</button></div>
+          </>)}
         </div></div>
       )}
     </div>

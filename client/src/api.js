@@ -14,6 +14,9 @@ async function req(method, url, body) {
 export const api = {
   me: () => req('GET', '/api/auth/me'),
   login: (email, password) => req('POST', '/api/auth/login', { email, password }),
+  loginVerify: (challengeId, code) => req('POST', '/api/auth/login/verify', { challengeId, code }),
+  loginResend: (challengeId) => req('POST', '/api/auth/login/resend', { challengeId }),
+  scanOtp: (target, challengeId) => req('POST', '/api/scan/otp', { target, challengeId }),
   logout: () => req('POST', '/api/auth/logout'),
   changePassword: (currentPassword, newPassword) => req('POST', '/api/auth/change-password', { currentPassword, newPassword }),
   users: () => req('GET', '/api/users'),
@@ -27,7 +30,7 @@ export const api = {
   deleteClient: (id) => req('DELETE', `/api/clients/${id}`),
   setPartner: (id, partnerType) => req('PUT', `/api/clients/${id}/partner`, { partnerType }),
   amc: (id) => req('GET', `/api/clients/${id}/amc`),
-  amcHistory: (id, region, instanceId) => req('GET', `/api/clients/${id}/amc/history?region=${encodeURIComponent(region)}&instanceId=${encodeURIComponent(instanceId)}&days=180`),
+  amcHistory: (id, region, instanceId, days = 7) => req('GET', `/api/clients/${id}/amc/history?region=${encodeURIComponent(region)}&instanceId=${encodeURIComponent(instanceId)}&days=${days}`),
   logSources: (id) => req('GET', `/api/clients/${id}/logs/sources`),
   fetchLogs: (id, body) => req('POST', `/api/clients/${id}/logs/fetch`, body),
   logJob: (id, job) => req('GET', `/api/clients/${id}/logs/jobs/${job}`),

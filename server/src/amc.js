@@ -499,9 +499,9 @@ async function scanAmc({ credentials, regions, range = '1w', onProgress = () => 
 }
 
 /* ---------- on-demand history for the console charts (CPU, RAM, disk), default 6 months ---------- */
-async function instanceHistory({ credentials, region, instanceId, days = 180 }) {
+async function instanceHistory({ credentials, region, instanceId, days = 7 }) {
   const cw = new CloudWatchClient({ region, credentials, maxAttempts: MAX_ATTEMPTS });
-  const step = 6 * 3600;
+  const step = days <= 7 ? 3600 : days <= 31 ? 3 * 3600 : 6 * 3600;
   const end = new Date(Math.ceil(Date.now() / (step * 1000)) * step * 1000);
   const start = new Date(end.getTime() - days * 24 * 3600 * 1000);
   const buckets = Math.round((days * 24 * 3600) / step);

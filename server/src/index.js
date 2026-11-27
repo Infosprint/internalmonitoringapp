@@ -4,6 +4,7 @@ const fs = require('fs');
 const express = require('express');
 const store = require('./store');
 const auth = require('./auth');
+const otp = require('./otp');
 const jobs = require('./jobs');
 const reports = require('./report');
 const { buildDocx } = require('./docx');
@@ -28,11 +29,28 @@ const awrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => r
 /* sign-in: everything under /api except login/logout/me needs a signed-in user */
 app.use('/api', auth.sameOrigin, auth.attach);
 
+// Step 1: password. If it is right, a code is e-mailed and no session exists yet.
+const signIn = (req, res, user) => {
+  auth.touchLogin(user.id);
+  auth.setSessionCookie(req, res, auth.createSession(user.id));
+  res.json(auth.getUser(user.id));
+};
 app.post('/api/auth/login', awrap(async (req, res) => {
   const { email, password } = req.body || {};
-  const user = await auth.login(email, password, req.ip);
-  auth.setSessionCookie(req, res, auth.createSession(user.id));
-  res.json(user);
+  const user = await auth.login(email, password, req.ip, { touch: false });
+  if (otp.DISABLED) return signIn(req, res, user);
+  res.json({ otpRequired: true, ...(await otp.issue({ purpose: 'login', user, ip: req.ip })) });
+}));
+// Step 2: the code from the e-mail. Only now is a session created.
+app.post('/api/auth/login/verify', awrap(async (req, res) => {
+  const { challengeId, code } = req.body || {};
+  const ch = otp.verify({ challengeId, code, purpose: 'login' });
+  const user = auth.getUser(ch.userId);
+  if (!user) throw Object.assign(new Error('This account is not available'), { status: 403 });
+  signIn(req, res, user);
+}));
+app.post('/api/auth/login/resend', awrap(async (req, res) => {
+  res.json(await otp.resend({ challengeId: (req.body || {}).challengeId, purpose: 'login', ip: req.ip }));
 }));
 app.post('/api/auth/logout', (req, res) => {
   if (req.sessionToken) auth.destroySession(req.sessionToken);
@@ -84,7 +102,7 @@ app.get('/api/clients/:id/amc/history', awrap(async (req, res) => {
   const c = amcClient(req.params.id);
   const { region, instanceId } = req.query;
   if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(region || '') || !/^i-[0-9a-f]{8,20}$/.test(instanceId || '')) throw Object.assign(new Error('region and instanceId are required'), { status: 400 });
-  const days = Math.min(Math.max(parseInt(req.query.days, 10) || 180, 7), 365);
+  const days = Math.min(Math.max(parseInt(req.query.days, 10) || 7, 7), 31);
   res.json(await require('./amc').instanceHistory({ credentials: require('./aws').createCredentialProvider(c, 'infosprint-monitoring-history'), region, instanceId, days }));
 }));
 app.get('/api/clients/:id/logs/sources', awrap(async (req, res) => {
@@ -125,12 +143,32 @@ const scanOptions = (body, allowMode) => {
   const range = ['1w', '1m'].includes(b.range) ? b.range : '1w';
   return { mode, range };
 };
-app.post('/api/scan/all', wrap((req, res) => {
+// Every scan needs a fresh e-mailed code, for admins and users alike.
+// POST /api/scan/otp {target: 'all' | clientId} sends it; the scan request then carries otpChallenge + otpCode.
+const scanTarget = (req) => (req.params.id || 'all');
+const scanLabel = (target) => (target === 'all' ? 'Scan of all accounts' : `Scan of ${store.get(target)?.clientName || 'an account'}`);
+app.post('/api/scan/otp', awrap(async (req, res) => {
+  const target = String((req.body || {}).target || '');
+  if (target !== 'all' && !store.get(target)) throw Object.assign(new Error('Client not found'), { status: 404 });
+  const detail = `${scanLabel(target)}, requested by ${req.user.name}.`;
+  if ((req.body || {}).challengeId) return res.json(await otp.resend({ challengeId: req.body.challengeId, purpose: 'scan', userId: req.user.id, ip: req.ip, detail }));
+  res.json(await otp.issue({ purpose: 'scan', user: req.user, target, ip: req.ip, detail }));
+}));
+const requireScanOtp = (req, res, next) => {
+  if (otp.DISABLED) return next();
+  try {
+    const { otpChallenge, otpCode } = req.body || {};
+    otp.verify({ challengeId: otpChallenge, code: otpCode, purpose: 'scan', userId: req.user.id, target: scanTarget(req) });
+    console.log(`[audit] scan ${scanTarget(req)} confirmed with OTP by ${req.user.email}`);
+    next();
+  } catch (e) { res.status(e.status || 403).json({ error: e.message, code: e.code }); }
+};
+app.post('/api/scan/all', requireScanOtp, wrap((req, res) => {
   const clients = store.list().filter((c) => !jobs.running(c.id));
   if (!clients.length) throw new Error('No clients to scan (none registered, or all are already being scanned)');
   res.status(202).json(jobs.startJob(clients, scanOptions(req.body, false)));
 }));
-app.post('/api/scan/:id', wrap((req, res) => {
+app.post('/api/scan/:id', requireScanOtp, wrap((req, res) => {
   const client = store.get(req.params.id);
   if (!client) throw Object.assign(new Error('Client not found'), { status: 404 });
   const existing = jobs.running(client.id);

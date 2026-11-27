@@ -84,7 +84,8 @@ const rejects = async (p, re, msg) => { try { await p; } catch (e) { assert(re.t
 
   /* ---------- HTTP end to end ---------- */
   const port = 4900 + Math.floor(Math.random() * 90);
-  const child = spawn(process.execPath, [path.join(__dirname, 'index.js')], { env: { ...process.env, PORT: String(port) }, stdio: 'ignore' });
+  const outbox = path.join(dir, 'outbox.jsonl');
+  const child = spawn(process.execPath, [path.join(__dirname, 'index.js')], { env: { ...process.env, PORT: String(port), NODE_ENV: 'test', OTP_OUTBOX: outbox, CLIENTS_DATA_DIR: path.join(dir, 'cdata') }, stdio: 'ignore' });
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 40; i++) { try { await fetch(base + '/api/auth/me'); break; } catch { await new Promise((r) => setTimeout(r, 150)); } }
   try {
@@ -92,13 +93,27 @@ const rejects = async (p, re, msg) => { try { await p; } catch (e) { assert(re.t
       const res = await fetch(base + url, { method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}), ...extra }, body: body ? JSON.stringify(body) : undefined });
       return { res, data: await res.json().catch(() => null) };
     };
+    const lastMail = () => { const l = fs.readFileSync(outbox, 'utf8').trim().split('\n'); return JSON.parse(l[l.length - 1]); };
+    // password step, then the code from the "e-mail"; returns the verify response (which carries the session cookie)
+    const signIn = async (email, password) => {
+      const step1 = await call('POST', '/api/auth/login', { email, password });
+      assert.strictEqual(step1.res.status, 200);
+      assert(step1.data.otpRequired && step1.data.challengeId, 'password step asks for a code');
+      assert(!step1.res.headers.get('set-cookie'), 'no session before the code is entered');
+      const mail = lastMail();
+      assert.strictEqual(mail.to, email, "code goes to the user's own address");
+      assert.strictEqual(mail.from, 'Infosprint Security <security@infosprint.io>');
+      assert(!JSON.stringify(step1.data).includes(mail.code), 'code is never returned to the browser');
+      const done = await call('POST', '/api/auth/login/verify', { challengeId: step1.data.challengeId, code: mail.code });
+      return { ...done, cookie: (done.res.headers.get('set-cookie') || '').split(';')[0], step1, mail };
+    };
     for (const u of ['/api/clients', '/api/reports', '/api/users', '/api/auth/me', '/api/reports/a/b.html', '/api/reports/a/b.docx']) {
       assert.strictEqual((await call('GET', u)).res.status, 401, `${u} requires sign-in`);
     }
     assert.strictEqual((await call('POST', '/api/scan/all')).res.status, 401, 'scan requires sign-in');
     assert.strictEqual((await call('POST', '/api/auth/login', { email: 'admin@infosprint.com', password: 'wrong-wrong-1' })).res.status, 401);
 
-    const login = await call('POST', '/api/auth/login', { email: 'admin@infosprint.com', password: 'RecoveredPass1' });
+    const login = await signIn('admin@infosprint.com', 'RecoveredPass1');
     assert.strictEqual(login.res.status, 200);
     const setCookie = login.res.headers.get('set-cookie');
     assert(/HttpOnly/i.test(setCookie) && /SameSite=Strict/i.test(setCookie), 'cookie is HttpOnly + SameSite=Strict');
@@ -117,8 +132,8 @@ const rejects = async (p, re, msg) => { try { await p; } catch (e) { assert(re.t
     const add = await call('POST', '/api/users', { name: 'New Hire', email: 'hire@infosprint.com', password: 'HirePassword1' }, cookie);
     assert.strictEqual(add.res.status, 201);
     assert(!JSON.stringify(add.data).includes('passwordHash'), 'API never returns hashes');
-    const emp = await call('POST', '/api/auth/login', { email: 'hire@infosprint.com', password: 'HirePassword1' });
-    const empCookie = emp.res.headers.get('set-cookie').split(';')[0];
+    const emp = await signIn('hire@infosprint.com', 'HirePassword1');
+    const empCookie = emp.cookie;
     assert.strictEqual((await call('GET', '/api/clients', null, empCookie)).res.status, 200, 'employee can use the console');
     assert.strictEqual((await call('GET', '/api/users', null, empCookie)).res.status, 403, 'employee cannot list users');
     assert.strictEqual((await call('POST', '/api/users', { name: 'x', email: 'x@y.io', password: 'LongEnough123' }, empCookie)).res.status, 403);
@@ -142,6 +157,43 @@ const rejects = async (p, re, msg) => { try { await p; } catch (e) { assert(re.t
     // two generated passwords differ
     const r3 = await call('POST', `/api/users/${a2.data.id}/reset-password`, {}, cookie);
     assert.notStrictEqual(r3.data.temporaryPassword, r2.data.temporaryPassword);
+
+
+    /* ---------- one-time codes ---------- */
+    const p1 = await call('POST', '/api/auth/login', { email: 'admin@infosprint.com', password: 'RecoveredPass1' });
+    assert.strictEqual((await call('GET', '/api/auth/me')).res.status, 401, 'still signed out after the password step');
+    const realCode = lastMail().code;
+    const bad = realCode === '000000' ? '111111' : '000000';
+    const w1 = await call('POST', '/api/auth/login/verify', { challengeId: p1.data.challengeId, code: bad });
+    assert.strictEqual(w1.res.status, 403); assert(/Incorrect code. 4/.test(w1.data.error));
+    assert.strictEqual((await call('POST', '/api/auth/login/verify', { challengeId: 'nope', code: realCode })).res.status, 403, 'unknown challenge');
+    assert.strictEqual((await call('POST', '/api/auth/login/resend', { challengeId: p1.data.challengeId })).res.status, 429, 'resend is rate limited');
+    const ok1 = await call('POST', '/api/auth/login/verify', { challengeId: p1.data.challengeId, code: realCode });
+    assert.strictEqual(ok1.res.status, 200); assert(ok1.res.headers.get('set-cookie'), 'right code gives a session');
+    assert.strictEqual((await call('POST', '/api/auth/login/verify', { challengeId: p1.data.challengeId, code: realCode })).res.status, 403, 'a code works only once');
+    const p2 = await call('POST', '/api/auth/login', { email: 'admin@infosprint.com', password: 'RecoveredPass1' });
+    const code2 = lastMail().code; const bad2 = code2 === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 5; i++) await call('POST', '/api/auth/login/verify', { challengeId: p2.data.challengeId, code: bad2 });
+    assert.strictEqual((await call('POST', '/api/auth/login/verify', { challengeId: p2.data.challengeId, code: code2 })).res.status, 403, 'locked after 5 wrong codes');
+
+    const empSession = (await signIn('hire@infosprint.com', temp)).cookie;
+    // scans: nobody (admin or user) can start one without a code for that target
+    const adminSession = (await signIn('admin@infosprint.com', 'RecoveredPass1')).cookie;
+    for (const [who, ck] of [['admin', adminSession], ['user', empSession]]) {
+      assert.strictEqual((await call('POST', '/api/scan/all', {}, ck)).res.status, 403, `${who}: scan without a code is refused`);
+      assert.strictEqual((await call('POST', '/api/scan/abc', { otpChallenge: 'x', otpCode: '123456' }, ck)).res.status, 403, `${who}: scan with a made-up code is refused`);
+    }
+    assert.strictEqual((await call('POST', '/api/scan/otp', { target: 'missing-client' }, adminSession)).res.status, 404);
+    assert.strictEqual((await call('POST', '/api/scan/otp', { target: 'all' })).res.status, 401, 'requesting a scan code needs sign-in');
+    const so = await call('POST', '/api/scan/otp', { target: 'all' }, empSession);
+    assert.strictEqual(so.res.status, 200); assert(!/\d{6}/.test(JSON.stringify(so.data)), 'code not returned');
+    const sm = lastMail(); assert.strictEqual(sm.to, 'hire@infosprint.com'); assert.strictEqual(sm.purpose, 'scan');
+    assert.strictEqual((await call('POST', '/api/scan/otp', { target: 'all', challengeId: so.data.challengeId }, empSession)).res.status, 429, 'scan code resend cooldown');
+    assert.strictEqual((await call('POST', '/api/scan/all', { otpChallenge: so.data.challengeId, otpCode: sm.code }, adminSession)).res.status, 403, 'a code only works for the person it was sent to');
+    assert.strictEqual((await call('POST', '/api/scan/someclient', { otpChallenge: so.data.challengeId, otpCode: sm.code }, empSession)).res.status, 403, 'a code only works for its own target');
+    const go = await call('POST', '/api/scan/all', { otpChallenge: so.data.challengeId, otpCode: sm.code }, empSession);
+    assert.strictEqual(go.res.status, 400); assert(/No clients/.test(go.data.error), 'passed the code check (test data has no clients)');
+    assert.strictEqual((await call('POST', '/api/scan/all', { otpChallenge: so.data.challengeId, otpCode: sm.code }, empSession)).res.status, 403, 'scan code is single use');
 
     // logout
     assert.strictEqual((await call('POST', '/api/auth/logout', null, cookie)).res.status, 204);
