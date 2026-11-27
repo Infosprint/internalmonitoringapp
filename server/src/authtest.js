@@ -186,7 +186,7 @@ const rejects = async (p, re, msg) => { try { await p; } catch (e) { assert(re.t
     assert.strictEqual((await call('POST', '/api/scan/otp', { target: 'missing-client' }, adminSession)).res.status, 404);
     assert.strictEqual((await call('POST', '/api/scan/otp', { target: 'all' })).res.status, 401, 'requesting a scan code needs sign-in');
     const so = await call('POST', '/api/scan/otp', { target: 'all' }, empSession);
-    assert.strictEqual(so.res.status, 200); assert(!/\d{6}/.test(JSON.stringify(so.data)), 'code not returned');
+    assert.strictEqual(so.res.status, 200); assert(!JSON.stringify(so.data).includes(lastMail().code), 'code not returned');
     const sm = lastMail(); assert.strictEqual(sm.to, 'hire@infosprint.com'); assert.strictEqual(sm.purpose, 'scan');
     assert.strictEqual((await call('POST', '/api/scan/otp', { target: 'all', challengeId: so.data.challengeId }, empSession)).res.status, 429, 'scan code resend cooldown');
     assert.strictEqual((await call('POST', '/api/scan/all', { otpChallenge: so.data.challengeId, otpCode: sm.code }, adminSession)).res.status, 403, 'a code only works for the person it was sent to');
@@ -194,6 +194,37 @@ const rejects = async (p, re, msg) => { try { await p; } catch (e) { assert(re.t
     const go = await call('POST', '/api/scan/all', { otpChallenge: so.data.challengeId, otpCode: sm.code }, empSession);
     assert.strictEqual(go.res.status, 400); assert(/No clients/.test(go.data.error), 'passed the code check (test data has no clients)');
     assert.strictEqual((await call('POST', '/api/scan/all', { otpChallenge: so.data.challengeId, otpCode: sm.code }, empSession)).res.status, 403, 'scan code is single use');
+
+
+    /* ---------- forgot password ---------- */
+    const mails = () => fs.readFileSync(outbox, 'utf8').trim().split('\n').length;
+    const before = mails();
+    const unk = await call('POST', '/api/auth/forgot', { email: 'ghost@infosprint.com' });
+    assert.strictEqual(unk.res.status, 200); assert(unk.data.challengeId, 'unknown email gets the same-looking answer');
+    assert.strictEqual(mails(), before, 'no e-mail is sent for an unknown address');
+    assert.strictEqual((await call('POST', '/api/auth/forgot/verify', { challengeId: unk.data.challengeId, code: '123456' })).res.status, 403, 'unknown address can never verify');
+    assert.strictEqual((await call('POST', '/api/auth/forgot', { email: 'not-an-email' })).res.status, 400);
+    const fg = await call('POST', '/api/auth/forgot', { email: 'Hire@Infosprint.com' });
+    assert.strictEqual(fg.res.status, 200);
+    const fm = lastMail(); assert.strictEqual(fm.purpose, 'reset'); assert.strictEqual(fm.to, 'hire@infosprint.com');
+    assert(!JSON.stringify(fg.data).includes(fm.code));
+    assert.strictEqual((await call('POST', '/api/auth/forgot/reset', { resetToken: 'made-up', newPassword: 'BrandNewSecret99' })).res.status, 403, 'no token, no reset');
+    const fbad = fm.code === '000000' ? '111111' : '000000';
+    assert.strictEqual((await call('POST', '/api/auth/forgot/verify', { challengeId: fg.data.challengeId, code: fbad })).res.status, 403);
+    const fv = await call('POST', '/api/auth/forgot/verify', { challengeId: fg.data.challengeId, code: fm.code });
+    assert.strictEqual(fv.res.status, 200); assert(fv.data.resetToken);
+    assert.strictEqual((await call('POST', '/api/auth/forgot/verify', { challengeId: fg.data.challengeId, code: fm.code })).res.status, 403, 'reset code is single use');
+    assert.strictEqual((await call('POST', '/api/auth/forgot/reset', { resetToken: fv.data.resetToken, newPassword: 'short' })).res.status, 400, 'weak password refused');
+    // the ticket was consumed by the failed attempt above, so ask again
+    const fg2 = await call('POST', '/api/auth/forgot', { email: 'hire@infosprint.com' });
+    const fv2 = await call('POST', '/api/auth/forgot/verify', { challengeId: fg2.data.challengeId, code: lastMail().code });
+    const done2 = await call('POST', '/api/auth/forgot/reset', { resetToken: fv2.data.resetToken, newPassword: 'BrandNewSecret99' });
+    assert.strictEqual(done2.res.status, 200);
+    assert.strictEqual((await call('POST', '/api/auth/forgot/reset', { resetToken: fv2.data.resetToken, newPassword: 'AnotherSecret99' })).res.status, 403, 'ticket works once');
+    assert.strictEqual((await call('GET', '/api/auth/me', null, empSession)).res.status, 401, 'old sessions end after a reset');
+    assert.strictEqual((await call('POST', '/api/auth/login', { email: 'hire@infosprint.com', password: temp })).res.status, 401, 'old password dead');
+    const nl = await signIn('hire@infosprint.com', 'BrandNewSecret99');
+    assert.strictEqual(nl.res.status, 200, 'new password works (and still needs the sign-in code)');
 
     // logout
     assert.strictEqual((await call('POST', '/api/auth/logout', null, cookie)).res.status, 204);

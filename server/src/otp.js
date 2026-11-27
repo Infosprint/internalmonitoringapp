@@ -33,6 +33,7 @@ async function deliver(ch, ip, detail) {
   ch.expires = Date.now() + TTL_MS;
   ch.tries = 0;
   ch.sentAt = Date.now();
+  if (ch.decoy) return; // unknown e-mail on the forgot-password screen: look the same, send nothing
   try {
     await mailer.sendCode({ to: ch.email, code, purpose: ch.purpose, minutes: TTL_MS / 60000, detail, ip });
   } catch (e) {
@@ -42,10 +43,10 @@ async function deliver(ch, ip, detail) {
 }
 
 // Starts a challenge and e-mails the code. purpose: 'login' | 'scan'. target: what a scan code is valid for.
-async function issue({ purpose, user, target = '', ip, detail }) {
+async function issue({ purpose, user, target = '', ip, detail, decoy = false }) {
   throttle(user.id);
   const id = crypto.randomBytes(16).toString('hex');
-  const ch = { purpose, userId: user.id, email: user.email, target, resends: 0 };
+  const ch = { purpose, userId: user.id, email: user.email, target, resends: 0, decoy };
   await deliver(ch, ip, detail);
   challenges.set(id, ch);
   return view(id, ch);
@@ -84,4 +85,19 @@ setInterval(() => {
   for (const [k, c] of challenges) if (now > c.expires + 10 * 60 * 1000) challenges.delete(k);
 }, 5 * 60 * 1000).unref();
 
-module.exports = { issue, resend, verify, DISABLED, TTL_MS };
+// After a verified reset code: a short-lived, single-use ticket that allows exactly one password change.
+const tickets = new Map(); // sha256(token) -> { userId, expires }
+const tid = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+function grantReset(userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  tickets.set(tid(token), { userId, expires: Date.now() + 10 * 60 * 1000 });
+  return token;
+}
+function redeemReset(token) {
+  const t = tickets.get(tid(token));
+  tickets.delete(tid(token));
+  if (!t || Date.now() > t.expires) throw fail('This reset link has expired. Start again from "Forgot password".', 403, 'OTP_EXPIRED');
+  return t.userId;
+}
+
+module.exports = { issue, resend, verify, grantReset, redeemReset, DISABLED, TTL_MS };

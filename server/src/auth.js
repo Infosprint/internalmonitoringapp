@@ -221,6 +221,7 @@ function touchLogin(id) {
   const u = users.find((x) => x.id === id);
   if (u) { u.lastLogin = new Date().toISOString(); writeAll(users); }
 }
+const findActiveByEmail = (email) => { const u = readAll().find((x) => x.email === String(email).trim().toLowerCase()); return u && !u.disabled ? publicUser(u) : null; };
 const getUser = (id) => { const u = readAll().find((x) => x.id === id); return u && !u.disabled ? publicUser(u) : null; };
 
 /* ---------- sessions (in memory: a server restart signs everyone out) ---------- */
@@ -288,6 +289,6 @@ const clearSessionCookie = (req, res) => res.clearCookie(COOKIE, cookieOptions(r
 
 module.exports = {
   MIN_PW, generatePassword, list, count, createUser, updateUser, resetPassword, changeOwnPassword, removeUser, upsertAdmin,
-  login, touchLogin, getUser, createSession, getSession, destroySession, revokeUser, hashPassword, verifyPassword, validatePassword,
+  login, touchLogin, getUser, findActiveByEmail, createSession, getSession, destroySession, revokeUser, hashPassword, verifyPassword, validatePassword,
   attach, requireAuth, requireAdmin, sameOrigin, setSessionCookie, clearSessionCookie, cookieValue, COOKIE,
 };

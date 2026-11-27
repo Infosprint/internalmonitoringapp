@@ -16,8 +16,8 @@ function sesClient() {
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function render({ code, purpose, minutes, detail, ip }) {
-  const what = purpose === 'scan' ? 'scan an AWS account' : 'sign in';
-  const subject = purpose === 'scan' ? 'Your Infosprint Monitoring scan code' : 'Your Infosprint Monitoring sign-in code';
+  const what = purpose === 'scan' ? 'scan an AWS account' : purpose === 'reset' ? 'reset your password' : 'sign in';
+  const subject = purpose === 'scan' ? 'Your Infosprint Monitoring scan code' : purpose === 'reset' ? 'Your Infosprint Monitoring password reset code' : 'Your Infosprint Monitoring sign-in code';
   const lines = [`Use this code to ${what} in Infosprint Monitoring:`, '', code, '', `It expires in ${minutes} minutes and works once.`];
   if (detail) lines.push('', detail);
   if (ip) lines.push(`Request came from IP address ${ip}.`);

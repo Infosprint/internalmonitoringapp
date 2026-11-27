@@ -52,6 +52,42 @@ app.post('/api/auth/login/verify', awrap(async (req, res) => {
 app.post('/api/auth/login/resend', awrap(async (req, res) => {
   res.json(await otp.resend({ challengeId: (req.body || {}).challengeId, purpose: 'login', ip: req.ip }));
 }));
+/* forgot password: e-mailed code, then a one-time ticket to set a new password */
+const forgotHits = new Map(); // ip -> timestamps (stops the form being used to spam inboxes)
+const forgotLimited = (ip) => {
+  const now = Date.now();
+  const l = (forgotHits.get(ip) || []).filter((t) => now - t < 3600 * 1000);
+  l.push(now); forgotHits.set(ip, l);
+  return l.length > 20;
+};
+const noReset = () => { if (otp.DISABLED) throw Object.assign(new Error('Password reset by e-mail is unavailable. Ask an administrator to reset it.'), { status: 503 }); };
+app.post('/api/auth/forgot', awrap(async (req, res) => {
+  noReset();
+  if (forgotLimited(req.ip)) throw Object.assign(new Error('Too many requests. Try again later.'), { status: 429 });
+  const email = String((req.body || {}).email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 254) throw Object.assign(new Error('Enter a valid email address'), { status: 400 });
+  const user = auth.findActiveByEmail(email);
+  // The answer is identical whether or not the account exists, so addresses cannot be probed.
+  res.json(await otp.issue({ purpose: 'reset', user: user || { id: `decoy:${email}`, email }, ip: req.ip, decoy: !user }));
+}));
+app.post('/api/auth/forgot/resend', awrap(async (req, res) => {
+  noReset();
+  res.json(await otp.resend({ challengeId: (req.body || {}).challengeId, purpose: 'reset', ip: req.ip }));
+}));
+app.post('/api/auth/forgot/verify', awrap(async (req, res) => {
+  const { challengeId, code } = req.body || {};
+  const ch = otp.verify({ challengeId, code, purpose: 'reset' });
+  res.json({ resetToken: otp.grantReset(ch.userId) });
+}));
+app.post('/api/auth/forgot/reset', awrap(async (req, res) => {
+  const { resetToken, newPassword } = req.body || {};
+  const userId = otp.redeemReset(resetToken);
+  const user = auth.getUser(userId);
+  if (!user) throw Object.assign(new Error('This account is not available'), { status: 403 });
+  await auth.resetPassword(userId, newPassword); // validates the password, ends every session of that user
+  console.log(`[audit] password reset by e-mail code for ${user.email} from ${req.ip}`);
+  res.json({ ok: true });
+}));
 app.post('/api/auth/logout', (req, res) => {
   if (req.sessionToken) auth.destroySession(req.sessionToken);
   auth.clearSessionCookie(req, res);

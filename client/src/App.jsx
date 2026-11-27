@@ -309,6 +309,9 @@ function LoginPage({ onSignedIn, notice }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [otp, setOtp] = useState(null); // set after the password is accepted: the code was e-mailed
+  const [forgot, setForgot] = useState(null); // null | { step: 'email' | 'code' | 'new', info, token }
+  const [fp, setFp] = useState({ next: '', again: '' });
+  const [done, setDone] = useState('');
 
   async function submit(e) {
     e.preventDefault();
@@ -319,7 +322,26 @@ function LoginPage({ onSignedIn, notice }) {
       if (r.otpRequired) { setOtp(r); setBusy(false); } else onSignedIn(r);
     } catch (err) { setError(err.message); setBusy(false); }
   }
+  const leaveForgot = () => { setForgot(null); setFp({ next: '', again: '' }); setError(''); };
+  async function sendForgot(e) {
+    e.preventDefault();
+    setError(''); setBusy(true);
+    try { setForgot({ step: 'code', info: await api.forgot(email) }); } catch (err) { setError(err.message); }
+    setBusy(false);
+  }
+  async function saveNew(e) {
+    e.preventDefault();
+    setError('');
+    if (fp.next !== fp.again) { setError('The two passwords do not match.'); return; }
+    setBusy(true);
+    try {
+      await api.forgotReset(forgot.token, fp.next);
+      leaveForgot(); setPassword(''); setDone('Your password was changed. Sign in with the new password.');
+    } catch (err) { setError(err.message); }
+    setBusy(false);
+  }
 
+  const title = forgot ? (forgot.step === 'email' ? 'Reset your password' : forgot.step === 'code' ? 'Check your email' : 'Choose a new password') : otp ? 'Check your email' : 'Welcome back';
   return (
     <div className="login-shell">
       <div className="hero">
@@ -334,22 +356,51 @@ function LoginPage({ onSignedIn, notice }) {
       </div>
       <div className="login">
       <section className="card">
-        <h1>{otp ? 'Check your email' : 'Welcome back'}</h1>
-        {!otp && <p className="muted">Sign in with your work email and password.</p>}
-        {notice && !otp && <div className="notice">{notice}</div>}
-        {otp ? (
+        <h1>{title}</h1>
+        {forgot ? (<>
+          {forgot.step === 'email' && (
+            <form onSubmit={sendForgot} className="stack">
+              <p className="muted" style={{ margin: 0 }}>Enter your work email. If an account exists we will send a 6-digit code to it.</p>
+              {error && <div className="error" onClick={() => setError('')}>{error}</div>}
+              <label>Email<input type="email" autoComplete="username" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
+              <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+                <button type="button" onClick={leaveForgot}>Back to sign in</button>
+                <button className="primary" type="submit" disabled={busy}>{busy ? 'Sending…' : 'Email me a code'}</button>
+              </div>
+            </form>
+          )}
+          {forgot.step === 'code' && (
+            <OtpStep info={forgot.info} error={error} setError={setError} verifyLabel="Verify code"
+              onVerify={async (code) => setForgot({ ...forgot, step: 'new', token: (await api.forgotVerify(forgot.info.challengeId, code)).resetToken })}
+              onResend={async () => { const r = await api.forgotResend(forgot.info.challengeId); setForgot({ ...forgot, info: { ...forgot.info, ...r } }); }}
+              onBack={() => { setForgot({ step: 'email' }); setError(''); }} />
+          )}
+          {forgot.step === 'new' && (
+            <form onSubmit={saveNew} className="stack">
+              <p className="muted" style={{ margin: 0 }}>Code verified. Choose a new password (at least 10 characters).</p>
+              {error && <div className="error" onClick={() => setError('')}>{error}</div>}
+              <label>New password<input type="password" autoComplete="new-password" autoFocus value={fp.next} onChange={(e) => setFp({ ...fp, next: e.target.value })} required minLength={10} /></label>
+              <label>Repeat new password<input type="password" autoComplete="new-password" value={fp.again} onChange={(e) => setFp({ ...fp, again: e.target.value })} required minLength={10} /></label>
+              <button className="primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Change password'}</button>
+            </form>
+          )}
+        </>) : otp ? (
           <OtpStep info={otp} error={error} setError={setError} verifyLabel="Verify and sign in"
             onVerify={async (code) => onSignedIn(await api.loginVerify(otp.challengeId, code))}
             onResend={async () => setOtp({ ...otp, ...(await api.loginResend(otp.challengeId)) })}
             onBack={() => { setOtp(null); setPassword(''); setError(''); }} />
         ) : (<>
-        {error && <div className="error" onClick={() => setError('')}>{error}</div>}
-        <form onSubmit={submit} className="stack">
-          <label>Email<input type="email" name="email" autoComplete="username" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
-          <label>Password<input type="password" name="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
-          <button className="primary" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
-        </form>
-        <p className="muted small">Forgot your password? Ask an administrator to reset it.</p></>)}
+          <p className="muted">Sign in with your work email and password.</p>
+          {notice && <div className="notice">{notice}</div>}
+          {done && <div className="notice">{done}</div>}
+          {error && <div className="error" onClick={() => setError('')}>{error}</div>}
+          <form onSubmit={submit} className="stack">
+            <label>Email<input type="email" name="email" autoComplete="username" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
+            <label>Password<input type="password" name="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
+            <button className="primary" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+          </form>
+          <p className="small" style={{ marginBottom: 0 }}><a href="#/" onClick={(e) => { e.preventDefault(); setDone(''); setError(''); setForgot({ step: 'email' }); }}>Forgot password?</a></p>
+        </>)}
       </section>
       </div>
     </div>

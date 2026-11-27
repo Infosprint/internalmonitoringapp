@@ -132,3 +132,7 @@ Sign-in and every scan need a 6-digit code e-mailed from `security@infosprint.io
 - **EC2 role permission:** `ses:SendEmail` on the `infosprint.io` identity.
 - **SES sandbox:** until SES has production access it only delivers to verified addresses.
 - **Emergency switch:** `OTP_DISABLED=1` turns codes off (for example if SES is down). Remove it afterwards; the server logs a warning while it is set.
+
+### Forgot password
+
+"Forgot password?" on the sign-in page e-mails a 6-digit code (purpose `reset`). After the code is verified the user sets a new password, which ends all of that user's sessions; they then sign in normally (password + sign-in code). The answer is the same whether or not the e-mail has an account, and no mail is sent for unknown or disabled accounts. It is unavailable when `OTP_DISABLED=1`; an admin can still reset passwords or run `npm run create-admin`.
